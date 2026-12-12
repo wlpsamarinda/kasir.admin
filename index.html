@@ -3169,7 +3169,7 @@
           </div>`,
         confirmButtonText: 'Tambah ke Keranjang', showCancelButton: true, focusConfirm: false,
         didOpen: () => {
-          dpInit_(unit, '', 'pos-dpref', 'pos-discount', 'pos-total', '', dpCartTaken_(unit, ''));
+          dpInit_(unit, '', 'pos-dpref', 'pos-discount', 'pos-total', [], dpCartTaken_(unit, ''));
           const qtyInput = document.getElementById('pos-qty');
           const totalInput = document.getElementById('pos-total');
           totalInput.disabled = !hargaFleksibel;
@@ -3208,7 +3208,7 @@
           if (discVal < 0 || discVal > Number(totalVal)) { Swal.showValidationMessage('Potongan tidak boleh negatif atau lebih besar dari Total Harga'); return false; }
           return {
             qty: qty, totalPrice: Number(totalVal), discount: discVal,
-            dpRefId: (discVal > 0 ? ((document.getElementById('pos-dpref') || {}).value || '') : ''),
+            dpAllocs: (discVal > 0 ? dpAllocsRead_('pos-dpref') : []),
             stockStartManual: usesStock ? readVal('pos-stockstart') : null,
             stockInManual: usesStock ? readVal('pos-stockin') : null,
             stockOutManual: usesStock ? readVal('pos-stockout') : null,
@@ -3224,7 +3224,7 @@
         posCart[unit].push({
           tempId: 'c' + Date.now() + Math.random().toString(36).slice(2, 7),
           productCode: p.ProductCode, productName: p.ProductName, variant: p.Variant, category: p.Category,
-          unit: p.Unit, unitPrice: Number(p.SellPrice), qty: v.qty, totalPrice: v.totalPrice, discount: v.discount || 0, dpRefId: v.dpRefId || '',
+          unit: p.Unit, unitPrice: Number(p.SellPrice), qty: v.qty, totalPrice: v.totalPrice, discount: v.discount || 0, dpAllocs: v.dpAllocs || [],
           hargaFleksibel: hargaFleksibel, serialStart: v.serialStart, serialEnd: v.serialEnd,
           stockStartManual: v.stockStartManual, stockInManual: v.stockInManual,
           stockOutManual: v.stockOutManual, stockEndManual: v.stockEndManual,
@@ -3276,7 +3276,7 @@
           <div class="pos-cart-item-main">
             <div class="fw-bold small">${esc(l.productName)}${l.variant && l.variant !== '-' ? ' (' + esc(l.variant) + ')' : ''}</div>
             <div class="text-muted small">${detail}</div>
-            ${l.discount ? `<div class="small text-danger">${l.dpRefId ? 'DP' : 'Potongan'} - ${fmtRp(l.discount)} (dari ${fmtRp(l.totalPrice)})</div>` : ''}
+            ${l.discount ? `<div class="small text-danger">${(l.dpAllocs && l.dpAllocs.length) ? 'DP' + (l.dpAllocs.length > 1 ? ' x' + l.dpAllocs.length : '') : 'Potongan'} - ${fmtRp(l.discount)} (dari ${fmtRp(l.totalPrice)})</div>` : ''}
           </div>
           <div class="text-end flex-shrink-0">
             <div class="fw-bold small">${fmtRp(netLine)}</div>
@@ -3302,15 +3302,15 @@
         title: 'Potongan / DP', html: '<div class="small text-muted mb-2">' + esc(l.productName) + ' &middot; Total ' + fmtRp(l.totalPrice) + '</div>'
           + '<input type="hidden" id="cartdisc-total" value="' + Number(l.totalPrice) + '">' + DP_SELECT_HTML_('cartdisc-dpref')
           + '<input id="cartdisc-val" type="number" min="0" step="any" class="swal2-input m-0" style="width:100%" placeholder="0" value="' + (l.discount || '') + '">',
-        didOpen: () => dpInit_(unit, '', 'cartdisc-dpref', 'cartdisc-val', 'cartdisc-total', l.dpRefId || '', dpCartTaken_(unit, tempId)),
+        didOpen: () => dpInit_(unit, '', 'cartdisc-dpref', 'cartdisc-val', 'cartdisc-total', l.dpAllocs || [], dpCartTaken_(unit, tempId)),
         showCancelButton: true, confirmButtonText: 'Terapkan', cancelButtonText: 'Batal',
         preConfirm: () => {
           const n = Number(document.getElementById('cartdisc-val').value) || 0;
           if (n < 0) { Swal.showValidationMessage('Potongan tidak boleh negatif'); return false; }
           if (n > Number(l.totalPrice)) { Swal.showValidationMessage('Potongan tidak boleh lebih besar dari total ' + fmtRp(l.totalPrice)); return false; }
-          return { n: n, dp: n > 0 ? (document.getElementById('cartdisc-dpref').value || '') : '' };
+          return { n: n, dps: n > 0 ? dpAllocsRead_('cartdisc-dpref') : [] };
         }
-      }).then(r => { if (r.isConfirmed) { l.discount = r.value.n; l.dpRefId = r.value.dp; renderPosCartPanel(unit); } });
+      }).then(r => { if (r.isConfirmed) { l.discount = r.value.n; l.dpAllocs = r.value.dps; renderPosCartPanel(unit); } });
     }
 
     // Pratinjau "Total dibayar" pada form penjualan (Total Harga - Potongan/DP);
@@ -3364,7 +3364,7 @@
             isEdit: false, saleId: null,
             productCode: line.productCode, productName: line.productName, variant: line.variant,
             category: line.category, unit: line.unit, unitPrice: line.unitPrice,
-            totalPrice: line.totalPrice, discount: line.discount || 0, dpRefId: line.dpRefId || '', qty: line.qty,
+            totalPrice: line.totalPrice, discount: line.discount || 0, dpAllocs: line.dpAllocs || [], qty: line.qty,
             serialStart: line.serialStart, serialEnd: line.serialEnd,
             stockStartManual: line.stockStartManual, stockInManual: line.stockInManual,
             stockOutManual: line.stockOutManual, stockEndManual: line.stockEndManual,
@@ -3433,50 +3433,86 @@
     };
     const SALES_FORM_STOCK_KEYS = ['StockStart', 'StockIn', 'StockOut', 'StockEnd'];
 
-    // ===== Dropdown DP (Potongan/DP) di input penjualan =====
-    // Daftar DP = inputan Penerimaan DP sebelumnya yang belum dipakai transaksi
-    // lain. Memilih DP mengisi & mengunci nilai potongan; "manual" = isi sendiri.
-    function dpInit_(unit, saleId, selId, discId, totalId, selectedId, takenIds) {
-      const sel = document.getElementById(selId), disc = document.getElementById(discId), tot = document.getElementById(totalId);
-      if (!sel || !disc) return;
-      google.script.run.withSuccessHandler(res => {
-        // takenIds = { idDP: nilai yang sudah dipakai di keranjang lain } (belum tersimpan)
-        const taken = takenIds || {};
-        const list = ((res && res.success) ? res.data : []).map(d => Object.assign({}, d, { amount: d.amount - (taken[d.id] || 0) })).filter(d => d.amount > 0.5);
-        sel.innerHTML = '<option value="">' + (list.length ? '— Manual / tanpa DP —' : '— Tidak ada DP tersedia (isi manual) —') + '</option>'
-          + list.map(d => '<option value="' + esc(d.id) + '" data-amt="' + d.amount + '">' + esc(fmtDate(d.date)) + ' · ' + (d.original && d.original - d.amount > 0.5 ? 'sisa ' : '') + fmtRp(d.amount) + (d.original && d.original - d.amount > 0.5 ? ' dari ' + fmtRp(d.original) : '') + ' · ' + esc(d.label) + (d.source === 'keuangan' ? ' [Keuangan]' : '') + '</option>').join('');
-        if (selectedId && list.some(d => d.id === selectedId)) sel.value = selectedId;
-        apply(false);
-      }).withFailureHandler(function() {}).getAvailableDPList(unit, saleId || '', sessionToken);
-      function apply(userChange) {
-        const o = sel.options[sel.selectedIndex];
-        if (sel.value && o) {
-          const amt = Number(o.dataset.amt) || 0, t = tot ? Number(tot.value) : 0;
-          // Otomatis terisi = yang terkecil antara sisa DP dan total harga; boleh
-          // dikurangi manual (sisa DP tetap tersedia untuk transaksi/outlet lain).
-          disc.value = (t > 0 ? Math.min(amt, t) : amt);
-          disc.max = amt; disc.readOnly = false; disc.classList.remove('bg-light');
-        } else {
-          disc.readOnly = false; disc.classList.remove('bg-light'); disc.removeAttribute('max');
-          if (userChange) disc.value = '';
-        }
-      }
-      sel.addEventListener('change', () => apply(true));
-      disc.addEventListener('input', () => {
-        const o = sel.options[sel.selectedIndex];
-        if (sel.value && o && Number(disc.value) > Number(o.dataset.amt)) disc.value = o.dataset.amt;
+    // ===== Pilihan DP (Potongan/DP) di input penjualan =====
+    // Daftar DP = inputan Penerimaan DP sebelumnya yang masih punya sisa. Satu penjualan boleh memakai
+    // BEBERAPA DP sekaligus (mis. pelanggan membayar DP 2-3 kali): centang DP yang dipakai, nominal tiap
+    // DP terisi otomatis (sisa DP atau sisa kebutuhan, mana yang lebih kecil) dan boleh diubah.
+    // Potongan = jumlah semua DP terpilih. Tanpa centang = potongan manual (diskon biasa).
+    function dpAllocsOf_(row) {   // baca rincian DP dari baris penjualan (DPAlloc JSON / DPRefID lama)
+      try { const a = JSON.parse(String(row && row.DPAlloc || '')); if (Array.isArray(a) && a.length) return a.map(x => ({ id: String(x.id), amt: Number(x.amt) || 0 })); } catch (e) {}
+      const ref = String(row && row.DPRefID || '').trim(); if (!ref) return [];
+      return ref.split(',').map(x => x.trim()).filter(Boolean).map((id, k) => ({ id: id, amt: k === 0 ? (Number(row.Discount) || 0) : 0 }));
+    }
+    function dpAllocsRead_(boxId) {
+      const box = document.getElementById(boxId); if (!box) return [];
+      const out = [];
+      box.querySelectorAll('.dp-row').forEach(row => {
+        const chk = row.querySelector('.dp-chk'), amt = Number(row.querySelector('.dp-amt').value) || 0;
+        if (chk.checked && amt > 0) out.push({ id: chk.dataset.id, amt: Math.round(amt * 100) / 100 });
       });
-      if (tot) tot.addEventListener('input', () => { if (sel.value) apply(false); });
+      return out;
+    }
+    function dpInit_(unit, saleId, boxId, discId, totalId, selected, takenAllocs) {
+      const box = document.getElementById(boxId), disc = document.getElementById(discId), tot = document.getElementById(totalId);
+      if (!box || !disc) return;
+      const pre = {};
+      (Array.isArray(selected) ? selected : (selected ? [{ id: selected, amt: null }] : [])).forEach(a => { pre[a.id] = a.amt; });
+      const fire = el => { try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {} };
+      google.script.run.withSuccessHandler(res => {
+        // takenAllocs = { idDP: nilai yang sudah dipakai di keranjang lain } (belum tersimpan)
+        const taken = takenAllocs || {};
+        const list = ((res && res.success) ? res.data : []).map(d => Object.assign({}, d, { amount: d.amount - (taken[d.id] || 0) })).filter(d => d.amount > 0.5);
+        if (!list.length) { box.innerHTML = '<div class="text-muted">Tidak ada DP tersedia. Potongan diisi manual (diskon biasa).</div>'; sync(); return; }
+        box.innerHTML = '<div class="text-muted mb-1">Centang satu atau beberapa DP yang dipakai:</div><div style="max-height:190px;overflow:auto">'
+          + list.map(d => '<div class="dp-row d-flex align-items-start gap-2 mb-1 pb-1 border-bottom">'
+            + '<input type="checkbox" class="dp-chk mt-1" data-id="' + esc(d.id) + '" data-max="' + d.amount + '">'
+            + '<div class="flex-grow-1 text-start"><div class="fw-semibold">' + esc(fmtDate(d.date)) + ' &middot; ' + (d.original && d.original - d.amount > 0.5 ? 'sisa ' : '') + fmtRp(d.amount) + (d.original && d.original - d.amount > 0.5 ? ' dari ' + fmtRp(d.original) : '') + (d.source === 'keuangan' ? ' <span class="badge bg-secondary">Keuangan</span>' : '') + '</div><div class="text-muted">' + esc(d.label) + '</div></div>'
+            + '<input type="number" class="dp-amt form-control form-control-sm" style="width:112px" min="0" step="any" max="' + d.amount + '" placeholder="0" disabled></div>').join('')
+          + '</div><div class="mt-1 text-start">DP dipakai: <b class="dp-sum">Rp 0</b></div>';
+        box.querySelectorAll('.dp-row').forEach(row => {
+          const chk = row.querySelector('.dp-chk'), amt = row.querySelector('.dp-amt'), max = Number(chk.dataset.max) || 0;
+          if (Object.prototype.hasOwnProperty.call(pre, chk.dataset.id)) { chk.checked = true; amt.disabled = false; amt.value = pre[chk.dataset.id] ? Math.min(pre[chk.dataset.id], max) : ''; }
+          chk.addEventListener('change', () => {
+            amt.disabled = !chk.checked;
+            if (chk.checked) {
+              const t = tot ? Number(tot.value) || 0 : 0, others = sumOthers(row);
+              const need = t > 0 ? Math.max(0, t - others) : max;
+              amt.value = Math.round(Math.min(max, need) * 100) / 100 || '';
+            } else amt.value = '';
+            sync();
+          });
+          amt.addEventListener('input', () => { if (Number(amt.value) > max) amt.value = max; if (Number(amt.value) < 0) amt.value = ''; sync(); });
+        });
+        sync();
+      }).withFailureHandler(function() { box.innerHTML = '<div class="text-danger">Gagal memuat daftar DP. Potongan bisa diisi manual.</div>'; }).getAvailableDPList(unit, saleId || '', sessionToken);
+      function sumOthers(exceptRow) { let t = 0; box.querySelectorAll('.dp-row').forEach(row => { if (row !== exceptRow && row.querySelector('.dp-chk').checked) t += Number(row.querySelector('.dp-amt').value) || 0; }); return t; }
+      function sync() {
+        const sum = dpAllocsRead_(boxId).reduce((t, a) => t + a.amt, 0), el = box.querySelector('.dp-sum');
+        if (el) el.textContent = fmtRp(sum);
+        if (sum > 0) { disc.value = Math.round(sum * 100) / 100; disc.readOnly = true; disc.classList.add('bg-light'); }
+        else { disc.readOnly = false; disc.classList.remove('bg-light'); }
+        fire(disc);
+      }
+      // Total harga berubah: kurangi alokasi dari DP terakhir bila jumlahnya melebihi total.
+      if (tot) tot.addEventListener('input', () => {
+        const t = Number(tot.value) || 0; let left = t;
+        box.querySelectorAll('.dp-row').forEach(row => {
+          const chk = row.querySelector('.dp-chk'), amt = row.querySelector('.dp-amt');
+          if (!chk.checked) return;
+          const v = Math.min(Number(amt.value) || 0, left); amt.value = v > 0 ? v : ''; left -= v;
+        });
+        sync();
+      });
     }
     // Total DP yang sudah "dipakai" baris keranjang lain (belum disimpan) per DP
     function dpCartTaken_(unit, exceptTempId) {
       const m = {};
       Object.keys(posCart || {}).forEach(u => (posCart[u] || []).forEach(l => {
-        if (l.dpRefId && l.tempId !== exceptTempId) m[l.dpRefId] = (m[l.dpRefId] || 0) + (Number(l.discount) || 0);
+        if (l.tempId !== exceptTempId) (l.dpAllocs || []).forEach(a => { m[a.id] = (m[a.id] || 0) + (Number(a.amt) || 0); });
       }));
       return m;
     }
-    const DP_SELECT_HTML_ = id => `<select id="${id}" class="form-select form-select-sm mb-1"><option value="">Memuat daftar DP...</option></select>`;
+    const DP_SELECT_HTML_ = id => `<div id="${id}" class="dp-multi border rounded p-2 mb-1 small bg-white">Memuat daftar DP...</div>`;
 
     function openSalesModal(unit, r) {
       const isEdit = !!r;
@@ -3549,7 +3585,7 @@
                 html: buildModalHtml(methodOptions),
                 confirmButtonText: 'Simpan', showCancelButton: true, focusConfirm: false,
                 didOpen: () => {
-                  dpInit_(unit, isEdit ? r.SaleID : '', 'swal-dpref', 'swal-discount', 'swal-total-price', isEdit ? (r.DPRefID || '') : '', {});
+                  dpInit_(unit, isEdit ? r.SaleID : '', 'swal-dpref', 'swal-discount', 'swal-total-price', isEdit ? dpAllocsOf_(r) : [], {});
                   const searchInput = document.getElementById('swal-product-search');
                   const codeInput = document.getElementById('swal-product-code');
                   const resultsBox = document.getElementById('swal-product-results');
@@ -3712,7 +3748,7 @@
                     productCode: selected.ProductCode, productName: selected.ProductName, variant: selected.Variant,
                     category: selected.Category, unit: selected.Unit, unitPrice: selected.SellPrice,
                     totalPrice: Number(totalPriceVal), discount: discountVal,
-                    dpRefId: (document.getElementById('swal-dpref') || {}).value || '',
+                    dpAllocs: discountVal > 0 ? dpAllocsRead_('swal-dpref') : [],
                     qty: qty,
                     serialStart: readField('SerialStart', 'swal-serial-start'),
                     serialEnd: readField('SerialEnd', 'swal-serial-end'),
@@ -6779,34 +6815,19 @@
     // Pendapatan Kasir Loket Masuk/Wahana/Resto pada PDF/XLSX - supaya isi
     // laporan tidak terlalu panjang & boros kertas kalau Master Produk-nya
     // banyak. Default: OFF (tampilkan semua produk, sama seperti sebelumnya).
-    financeReportSections.hideZeroQty = true;
+    financeReportSections.hideZeroQty = false;
     // PERBAIKAN: opsi terpisah khusus untuk Laporan WA (tombol "Salin Format
     // WA") - menyembunyikan baris produk Qty 0 di teks WA (Pendapatan Kasir
     // Loket Masuk/Wahana/Resto). Sengaja dibuat toggle TERPISAH dari
     // hideZeroQty (yang untuk PDF/XLSX) supaya admin bisa atur masing-masing
     // format laporan secara independen. Total/subtotal Qty di teks WA tetap
     // dihitung dari SEMUA data (tidak terpengaruh toggle ini). Default: OFF.
-    financeReportSections.hideZeroQtyWa = true;
+    financeReportSections.hideZeroQtyWa = false;
     // PERBAIKAN: ukuran kertas PDF yang bisa diatur - A4 Landscape (default,
     // sama seperti sebelumnya) atau A4 Potrait (lebih hemat kertas/jumlah
     // halaman untuk laporan yang tabelnya tidak terlalu banyak kolom).
     // Dipakai bareng oleh Report Admin Keuangan & Report Semua Kasir.
-    financeReportSections.orientation = 'portrait';
-    // DEFAULT format yang paling sering dipakai: tanpa Grafik, semua bagian lain aktif,
-    // sembunyikan produk Qty 0 (PDF/XLSX & WA), kertas A4 Potrait.
-    financeReportSections.chart = false;
-    // Pilihan "Atur Isi Laporan" diingat per perangkat/browser (localStorage), jadi tidak
-    // perlu diatur ulang tiap buka aplikasi. Kalau belum pernah disimpan, pakai default di atas.
-    const FIN_REPORT_PREF_KEY_ = 'wlpFinReportSections_v2';
-    try {
-      const saved = JSON.parse(localStorage.getItem(FIN_REPORT_PREF_KEY_) || 'null');
-      if (saved && typeof saved === 'object') {
-        FIN_REPORT_SECTION_DEFS.forEach(d => { if (typeof saved[d.key] === 'boolean') financeReportSections[d.key] = saved[d.key]; });
-        if (typeof saved.hideZeroQty === 'boolean') financeReportSections.hideZeroQty = saved.hideZeroQty;
-        if (typeof saved.hideZeroQtyWa === 'boolean') financeReportSections.hideZeroQtyWa = saved.hideZeroQtyWa;
-        if (saved.orientation === 'portrait' || saved.orientation === 'landscape') financeReportSections.orientation = saved.orientation;
-      }
-    } catch (e) {}
+    financeReportSections.orientation = 'landscape';
 
     // Hilangkan baris produk dengan Qty 0 dari sebuah daftar `lines`, HANYA
     // kalau opsi "Sembunyikan produk tanpa penjualan" aktif. Dipakai bareng
@@ -6876,7 +6897,6 @@
           financeReportSections.hideZeroQty = !!result.value.hideZeroQty;
           financeReportSections.hideZeroQtyWa = !!result.value.hideZeroQtyWa;
           financeReportSections.orientation = result.value.orientation === 'portrait' ? 'portrait' : 'landscape';
-          try { localStorage.setItem(FIN_REPORT_PREF_KEY_, JSON.stringify(financeReportSections)); } catch (e) {}
           Toast.fire({ icon: 'success', title: 'Pengaturan isi laporan disimpan' });
         }
       });
@@ -7673,13 +7693,6 @@
       }).withFailureHandler(errHandler).getFinanceDailyReport(st.start, sessionToken, st.end);
     }
 
-    // Deteksi Code.gs lama (belum ada rincian tunai/non-tunai & saldo DP) -> beri peringatan, bukan diam-diam Rp0.
-    function finStaleServerWarn_(r) {
-      const d = (r && r.dpRecap) || {};
-      if (d.kasirCashNonDp === undefined || d.saldoAwalDp === undefined) {
-        try { Swal.fire({ icon: 'warning', title: 'Code.gs belum diperbarui', text: 'Rincian tunai/non-tunai & Saldo DP butuh Code.gs terbaru. Tempel Code.gs di Apps Script lalu Deploy > New version.' }); } catch (e) {}
-      }
-    }
     function finRow_(label, value, opts) {
       opts = opts || {};
       return `<div class="d-flex justify-content-between py-1 ${opts.bold ? 'fw-bold' : ''} ${opts.border ? 'border-top pt-2 mt-1' : ''}"><span>${esc(label)}</span><span>${fmtRp(value)}</span></div>`;
@@ -7856,7 +7869,6 @@
           ${finUnitTable_('Pendapatan Kasir Resto', r.resto)}
           ${finLainTable_(r.pendapatanLain, r.isRange)}
           ${finDpTable_(r.dpTx, r.isRange)}
-          ${(finStaleServerWarn_(r), '')}
           ${finCategoryTableSection_(r.categoryBreakdown)}
           ${finKasirTable_(r.kasirPenerimaan || { lines: [], totalTunai: 0, totalNonTunai: 0, totalJumlah: 0 })}
           <div class="p-3 border rounded mt-2" style="background:rgba(2,132,199,.06)">
@@ -7902,11 +7914,7 @@
           <div class="p-3 border rounded mt-2" style="background:rgba(220,38,38,.06)">
             ${finRow_('Total Pengeluaran Seluruhnya', r.totalExpSeluruhnya, { bold: true })}
             ${finRow_('Arus Kas Bersih (Total Penerimaan Kas - Pengeluaran)', r.arusKasBersih, { bold: true })}
-            ${finRow_('Saldo Awal DP Pelanggan', (r.dpRecap || {}).saldoAwalDp || 0, { border: true })}
-            ${finRow_('Penerimaan DP Pelanggan', (r.dpRecap || {}).dpBaru || 0)}
-            ${finRow_('Realisasi DP Pelanggan', (r.dpRecap || {}).dpLama || 0)}
-            ${finRow_('Refund DP Pelanggan', (r.dpRecap || {}).dpRefund || 0)}
-            ${finRow_('Saldo Akhir DP Pelanggan (Awal + Penerimaan - Realisasi - Refund)', (r.dpRecap || {}).saldoDp || 0, { bold: true })}
+            ${finRow_('Saldo DP Pelanggan (kewajiban uang muka)', (r.dpRecap || {}).saldoDp || 0)}
             ${finRow_('Saldo Akhir Brangkas', r.saldoAkhirBrangkas, { border: true })}
             ${finRow_('Saldo Akhir Rekening', r.saldoAkhirRekening)}
             ${finRow_('Total Saldo Akhir', r.saldoAkhirTotal, { bold: true })}
@@ -8001,8 +8009,7 @@
       txt += `🟦 *Total Pengeluaran Rekening PT* = Rp ${Number(r.totalExpRekening).toLocaleString('id-ID')}\n\n`;
       txt += `🟫 *Total Pengeluaran Seluruhnya* = Rp ${Number(r.totalExpSeluruhnya).toLocaleString('id-ID')}\n\n`;
       txt += `🟢 *Arus Kas Bersih* = Rp ${Number(r.arusKasBersih).toLocaleString('id-ID')}\n`;
-      { const dq = r.dpRecap || {}, nfd = v => Number(v || 0).toLocaleString('id-ID');
-        txt += `🔖 *Saldo DP Pelanggan*\nSaldo Awal DP = Rp ${nfd(dq.saldoAwalDp)}\nPenerimaan DP = Rp ${nfd(dq.dpBaru)}\nRealisasi DP = Rp ${nfd(dq.dpLama)}\nRefund DP = Rp ${nfd(dq.dpRefund)}\nSaldo Akhir DP = Rp ${nfd(dq.saldoDp)}\n\n`; }
+      txt += `🔖 Saldo DP Pelanggan = Rp ${Number((r.dpRecap || {}).saldoDp || 0).toLocaleString('id-ID')}\n\n`;
       txt += `🔰 *SALDO AKHIR* = ${Number(r.saldoAkhirTotal).toLocaleString('id-ID')}\n`;
       txt += `💰 Brangkas : ${Number(r.saldoAkhirBrangkas).toLocaleString('id-ID')}\n`;
       txt += `💳 Rekening : ${Number(r.saldoAkhirRekening).toLocaleString('id-ID')}\n`;
@@ -8094,11 +8101,7 @@
         ['Total Pengeluaran Rekening', fmtRp(r.totalExpRekening)],
         ['Total Pengeluaran Seluruhnya', fmtRp(r.totalExpSeluruhnya)],
         ['Arus Kas Bersih (Total Penerimaan Kas - Pengeluaran)', fmtRp(r.arusKasBersih)],
-        ['Saldo Awal DP Pelanggan', fmtRp((r.dpRecap || {}).saldoAwalDp || 0)],
-        ['Penerimaan DP Pelanggan', fmtRp((r.dpRecap || {}).dpBaru || 0)],
-        ['Realisasi DP Pelanggan', fmtRp((r.dpRecap || {}).dpLama || 0)],
-        ['Refund DP Pelanggan', fmtRp((r.dpRecap || {}).dpRefund || 0)],
-        ['Saldo Akhir DP Pelanggan', fmtRp((r.dpRecap || {}).saldoDp || 0)],
+        ['Saldo DP Pelanggan (kewajiban uang muka)', fmtRp((r.dpRecap || {}).saldoDp || 0)],
         ['Saldo Akhir Brangkas', fmtRp(r.saldoAkhirBrangkas)],
         ['Saldo Akhir Rekening', fmtRp(r.saldoAkhirRekening)],
         ['Total Saldo Akhir', fmtRp(r.saldoAkhirTotal)],
@@ -8158,11 +8161,7 @@
           ['Total Pengeluaran Rekening', fmtRp(r.totalExpRekening)],
           ['Total Pengeluaran Seluruhnya', fmtRp(r.totalExpSeluruhnya)],
           ['Arus Kas Bersih (Total Penerimaan Kas - Pengeluaran)', fmtRp(r.arusKasBersih)],
-        ['Saldo Awal DP Pelanggan', fmtRp((r.dpRecap || {}).saldoAwalDp || 0)],
-        ['Penerimaan DP Pelanggan', fmtRp((r.dpRecap || {}).dpBaru || 0)],
-        ['Realisasi DP Pelanggan', fmtRp((r.dpRecap || {}).dpLama || 0)],
-        ['Refund DP Pelanggan', fmtRp((r.dpRecap || {}).dpRefund || 0)],
-        ['Saldo Akhir DP Pelanggan', fmtRp((r.dpRecap || {}).saldoDp || 0)],
+        ['Saldo DP Pelanggan (kewajiban uang muka)', fmtRp((r.dpRecap || {}).saldoDp || 0)],
           ['Saldo Akhir Brangkas', fmtRp(r.saldoAkhirBrangkas)],
           ['Saldo Akhir Rekening', fmtRp(r.saldoAkhirRekening)],
           ['Total Saldo Akhir', fmtRp(r.saldoAkhirTotal)],
